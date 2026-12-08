@@ -1,0 +1,902 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Gorilla Arm Locomotion 3D - Hand Tracking 1:1</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    body, html {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #0d1610; font-family: system-ui, -apple-system, sans-serif; color: #fff;
+    }
+    #game-canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: 1; }
+
+    /* Pantalla de inicio / permisos */
+    #start-overlay {
+      position: fixed; inset: 0; z-index: 20;
+      background: rgba(10, 18, 12, 0.92);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      padding: 20px; text-align: center; backdrop-filter: blur(6px);
+    }
+    #start-overlay h1 { font-size: 1.6rem; margin-bottom: 8px; color: #8be28b; }
+    #start-overlay p { max-width: 520px; font-size: 0.92rem; color: #cbd5cb; margin-bottom: 16px; line-height: 1.4; }
+    .btn-row { display: flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+    button {
+      background: #2e8b57; color: #fff; border: none; border-radius: 10px;
+      padding: 12px 20px; font-size: 0.95rem; font-weight: 700; cursor: pointer;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.4); transition: transform 0.1s, background 0.15s;
+    }
+    button:active { transform: scale(0.96); }
+    button.secondary { background: #2c3e35; border: 1px solid #4c6b5b; }
+
+    /* HUD en juego */
+    #hud {
+      position: fixed; inset: 0; z-index: 10; pointer-events: none;
+      display: flex; flex-direction: column; justify-content: space-between; padding: 10px;
+    }
+    .hud-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+    .hud-controls { pointer-events: auto; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .hud-btn { padding: 8px 12px; font-size: 0.8rem; border-radius: 8px; background: rgba(20, 35, 25, 0.85); border: 1px solid #497559; }
+    .status-pill {
+      background: rgba(15, 25, 18, 0.82); border: 1px solid #3c5c47;
+      padding: 6px 10px; border-radius: 8px; font-size: 0.75rem; line-height: 1.35;
+    }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; background: #e74c3c; }
+    .dot.ok { background: #2ecc71; }
+
+    /* Mini cámara con esqueleto de tracking */
+    #cam-box {
+      position: relative; width: 148px; height: 110px; border-radius: 10px;
+      overflow: hidden; border: 2px solid #4e7d60; background: #000;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+    }
+    #input-video { display: none; }
+    #cam-canvas { width: 100%; height: 100%; transform: scaleX(-1); object-fit: cover; }
+    #cam-label {
+      position: absolute; bottom: 3px; left: 6px; font-size: 0.65rem;
+      background: rgba(0,0,0,0.65); padding: 1px 5px; border-radius: 4px;
+    }
+
+    /* Panel de sensibilidad desplegable */
+    #settings-panel {
+      pointer-events: auto; position: fixed; top: 54px; left: 10px; z-index: 15;
+      background: rgba(14, 24, 18, 0.94); border: 1px solid #4d785d;
+      border-radius: 10px; padding: 12px; width: 250px; display: none; font-size: 0.8rem;
+    }
+    #settings-panel label { display: flex; justify-content: space-between; margin-top: 8px; }
+    #settings-panel input[type=range] { width: 100%; margin-top: 4px; accent-color: #3cb371; }
+
+    /* Controles táctiles de respaldo */
+    #touch-controls {
+      position: fixed; inset: 0; z-index: 9; pointer-events: none; display: none;
+    }
+    .joy-zone {
+      pointer-events: auto; position: absolute; bottom: 18px; width: 120px; height: 120px;
+      border-radius: 50%; background: rgba(255, 255, 255, 0.08);
+      border: 2px solid rgba(139, 226, 139, 0.35); touch-action: none;
+    }
+    #joy-left { left: 22px; }
+    #joy-right { right: 22px; }
+    .joy-knob {
+      position: absolute; width: 44px; height: 44px; border-radius: 50%;
+      background: rgba(139, 226, 139, 0.65); top: 36px; left: 36px; pointer-events: none;
+    }
+    .grab-btn {
+      pointer-events: auto; position: absolute; bottom: 148px; padding: 8px 12px;
+      font-size: 0.75rem; border-radius: 8px; background: rgba(30, 60, 42, 0.85);
+      border: 1px solid #69b885; touch-action: none;
+    }
+    #grab-left { left: 34px; }
+    #grab-right { right: 34px; }
+    .grab-btn.active { background: #d97706; border-color: #fbbf24; }
+    #look-pad {
+      pointer-events: auto; position: absolute; top: 60px; bottom: 150px; left: 160px; right: 160px;
+      touch-action: none;
+    }
+  </style>
+
+  <!-- Three.js -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <!-- MediaPipe Hands -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+  <canvas id="game-canvas"></canvas>
+
+  <!-- Pantalla de inicio -->
+  <div id="start-overlay">
+    <h1>🦍 GORILLA ARMS 3D — Hand Tracking 1:1</h1>
+    <p>
+      Sos un gorila <b>sin piernas</b> en primera persona. Mové tus dos brazos frente a la cámara frontal para apoyar las manos en el suelo, rampas o paredes e impulsarte. <b>Cerrá el puño</b> para agarrarte y trepar; usá el <b>giroscopio</b> para mirar alrededor.
+    </p>
+    <div class="btn-row">
+      <button id="btn-start-sensors">Iniciar con Cámara + Giroscopio</button>
+      <button id="btn-start-fallback" class="secondary">Modo Táctil / Mouse (Respaldo)</button>
+    </div>
+  </div>
+
+  <!-- HUD -->
+  <div id="hud">
+    <div class="hud-top">
+      <div>
+        <div class="hud-controls">
+          <button class="hud-btn" id="btn-recalibrate">🎯 Recalibrar Centro</button>
+          <button class="hud-btn" id="btn-reset-pos">🔄 Reiniciar Posición</button>
+          <button class="hud-btn" id="btn-toggle-settings">⚙️ Ajustes</button>
+          <button class="hud-btn" id="btn-toggle-touch">🕹️ Táctil: OFF</button>
+        </div>
+        <div class="status-pill" style="margin-top:6px;">
+          <div><span class="dot" id="dot-cam"></span>Cámara / Manos: <b id="txt-cam">Esperando</b></div>
+          <div><span class="dot" id="dot-gyro"></span>Giroscopio: <b id="txt-gyro">Esperando</b></div>
+        </div>
+      </div>
+
+      <div id="cam-box">
+        <video id="input-video" playsinline muted></video>
+        <canvas id="cam-canvas" width="320" height="240"></canvas>
+        <div id="cam-label">Tracking 1:1</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Panel de Ajustes -->
+  <div id="settings-panel">
+    <b>Calibración y Sensibilidad</b>
+    <label>Alcance Brazos (X/Y) <span id="val-arm">1.3x</span></label>
+    <input type="range" id="rng-arm" min="0.7" max="2.2" step="0.1" value="1.3" />
+    <label>Profundidad (Z) <span id="val-depth">1.4x</span></label>
+    <input type="range" id="rng-depth" min="0.6" max="2.5" step="0.1" value="1.4" />
+    <label>Fuerza de Impulso <span id="val-push">1.15x</span></label>
+    <input type="range" id="rng-push" min="0.6" max="2.0" step="0.05" value="1.15" />
+    <label>Sensibilidad Giroscopio <span id="val-gyro">1.0x</span></label>
+    <input type="range" id="rng-gyro" min="0.4" max="2.0" step="0.1" value="1.0" />
+  </div>
+
+  <!-- Controles táctiles de respaldo -->
+  <div id="touch-controls">
+    <div id="look-pad"></div>
+    <button class="grab-btn" id="grab-left">✊ Agarrar IZQ</button>
+    <button class="grab-btn" id="grab-right">✊ Agarrar DER</button>
+    <div class="joy-zone" id="joy-left"><div class="joy-knob" id="knob-left"></div></div>
+    <div class="joy-zone" id="joy-right"><div class="joy-knob" id="knob-right"></div></div>
+  </div>
+
+<script>
+(() => {
+  // =========================================================
+  // 1. CONFIGURACIÓN Y ESTADO GLOBAL
+  // =========================================================
+  const cfg = {
+    armScaleXY: 1.3,
+    armScaleZ: 1.4,
+    pushMultiplier: 1.15,
+    gyroSensitivity: 1.0,
+    gravity: -22.0,
+    airDrag: 0.985,
+    groundFriction: 0.86,
+    torsoRadius: 0.45,
+    handRadius: 0.16,
+    armMaxReach: 1.65
+  };
+
+  const state = {
+    started: false,
+    touchFallback: false,
+    // Posición y velocidad física del torso del gorila (sin piernas)
+    pos: new THREE.Vector3(0, 1.3, 6),
+    vel: new THREE.Vector3(0, 0, 0),
+    // Orientación de cámara (giroscopio / arrastre)
+    yaw: 0,
+    pitch: -0.08,
+    gyroActive: false,
+    gyroBaseAlpha: null,
+    gyroBaseBeta: null,
+    gyroRaw: { alpha: 0, beta: 0, gamma: 0 },
+    // Estado de ambas manos (left / right)
+    hands: {
+      left: {
+        detected: false,
+        targetLocal: new THREE.Vector3(-0.42, -0.45, -0.75),
+        smoothLocal: new THREE.Vector3(-0.42, -0.45, -0.75),
+        worldPos: new THREE.Vector3(),
+        prevWorldPos: new THREE.Vector3(),
+        fist: false,
+        touching: false,
+        grabbing: false,
+        grabPoint: new THREE.Vector3()
+      },
+      right: {
+        detected: false,
+        targetLocal: new THREE.Vector3(0.42, -0.45, -0.75),
+        smoothLocal: new THREE.Vector3(0.42, -0.45, -0.75),
+        worldPos: new THREE.Vector3(),
+        prevWorldPos: new THREE.Vector3(),
+        fist: false,
+        touching: false,
+        grabbing: false,
+        grabPoint: new THREE.Vector3()
+      }
+    }
+  };
+
+  // =========================================================
+  // 2. ESCENA 3D (THREE.JS) + ENTORNO DE SELVA / RUINAS
+  // =========================================================
+  const canvas = document.getElementById('game-canvas');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x6fa882);
+  scene.fog = new THREE.FogExp2(0x6fa882, 0.022);
+
+  const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.08, 140);
+  scene.add(camera);
+
+  // Luces
+  const hemiLight = new THREE.HemisphereLight(0xdff7e6, 0x2b3d26, 0.9);
+  scene.add(hemiLight);
+
+  const dirLight = new THREE.DirectionalLight(0xfff4d6, 1.15);
+  dirLight.position.set(18, 32, 14);
+  dirLight.castShadow = true;
+  dirLight.shadow.mapSize.set(1024, 1024);
+  dirLight.shadow.camera.near = 2;
+  dirLight.shadow.camera.far = 85;
+  const d = 28;
+  dirLight.shadow.camera.left = -d;
+  dirLight.shadow.camera.right = d;
+  dirLight.shadow.camera.top = d;
+  dirLight.shadow.camera.bottom = -d;
+  scene.add(dirLight);
+
+  // Lista de cajas/superficies colisionables (OBB / AABB rotadas para rampas y plataformas)
+  const colliders = [];
+
+  function createSurface(w, h, d, x, y, z, color, rx = 0, ry = 0, rz = 0, climbable = true) {
+    const geo = new THREE.BoxGeometry(w, h, d);
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.85, metalness: 0.05 });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(x, y, z);
+    mesh.rotation.set(rx, ry, rz);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    scene.add(mesh);
+    mesh.updateMatrixWorld(true);
+
+    colliders.push({
+      mesh,
+      halfExtents: new THREE.Vector3(w * 0.5, h * 0.5, d * 0.5),
+      invMatrix: new THREE.Matrix4().copy(mesh.matrixWorld).invert(),
+      climbable
+    });
+    return mesh;
+  }
+
+  // Construcción del mapa de pruebas (Selva y Ruinas)
+  function buildWorld() {
+    // Suelo principal amplio
+    createSurface(70, 2, 70, 0, -1, 0, 0x3b5e36, 0, 0, 0, true);
+
+    // Camino de piedras bajas
+    createSurface(4, 0.5, 4, 0, 0.25, 1.5, 0x6b7268);
+    createSurface(4, 0.9, 4, 0, 0.45, -3.5, 0x636a60);
+
+    // Rampa inclinada para subir impulsándose con los brazos
+    createSurface(5, 0.6, 9, -5.5, 1.4, -4, 0x7c6a53, 0.34, 0, 0);
+    // Plataforma superior conectada a la rampa
+    createSurface(6, 3.2, 6, -5.5, 1.6, -11, 0x5c665a);
+
+    // Troncos caídos para saltar / trepar
+    createSurface(7, 0.85, 0.85, 4.5, 0.42, 1.0, 0x5c3c24, 0, 0.25, 0);
+    createSurface(7, 1.2, 1.1, 5.2, 0.6, -4.5, 0x4f321d, 0, -0.2, 0);
+
+    // Pared escalable con agarres (ruinas)
+    createSurface(6, 7.5, 1.2, 0, 3.75, -14, 0x586156);
+    // Cornisas / salientes en la pared para agarrar con el puño
+    createSurface(2.2, 0.35, 0.7, -1.5, 2.4, -13.2, 0x879184);
+    createSurface(2.2, 0.35, 0.7, 1.5, 4.1, -13.2, 0x879184);
+    createSurface(2.5, 0.35, 0.7, 0, 5.8, -13.2, 0x879184);
+    // Plataforma cima de la ruina
+    createSurface(7, 0.8, 5, 0, 7.4, -16.5, 0x6c7a68);
+
+    // Pilares de salto estilo parkour de gorila
+    createSurface(2.2, 2.2, 2.2, 9.5, 1.1, -9, 0x646e61);
+    createSurface(2.2, 3.6, 2.2, 12.5, 1.8, -13, 0x5b6658);
+    createSurface(2.6, 5.0, 2.6, 9.5, 2.5, -17.5, 0x6f7d6b);
+
+    // Árboles estilizados decorativos
+    const trunkPositions = [[-13, -6], [-14, 6], [14, 4], [15, -6], [-11, -18], [13, -21]];
+    trunkPositions.forEach(([tx, tz]) => {
+      createSurface(1.4, 11, 1.4, tx, 5.5, tz, 0x4a2f1b);
+      const leaves = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(3.8, 1),
+        new THREE.MeshStandardMaterial({ color: 0x265929, roughness: 0.9 })
+      );
+      leaves.position.set(tx, 11.5, tz);
+      scene.add(leaves);
+    });
+  }
+  buildWorld();
+
+  // =========================================================
+  // 3. MODELO 3D EN PRIMERA PERSONA DE LOS BRAZOS DEL GORILA
+  // =========================================================
+  function createGorillaArm(isRight) {
+    const group = new THREE.Group();
+
+    const furMat = new THREE.MeshStandardMaterial({ color: 0x232326, roughness: 0.9 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0x4a4644, roughness: 0.75 });
+
+    // Antebrazo robusto
+    const forearmGeo = new THREE.CylinderGeometry(0.11, 0.14, 0.85, 10);
+    forearmGeo.rotateX(Math.PI / 2);
+    const forearm = new THREE.Mesh(forearmGeo, furMat);
+    forearm.position.set(0, 0, 0.45);
+    forearm.castShadow = true;
+    group.add(forearm);
+
+    // Palma de la mano
+    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.11, 0.24), skinMat);
+    palm.castShadow = true;
+    group.add(palm);
+
+    // Dedos articulados (se curvan al cerrar el puño)
+    const fingers = [];
+    for (let i = 0; i < 4; i++) {
+      const fPivot = new THREE.Group();
+      fPivot.position.set((i - 1.5) * 0.048, -0.01, -0.11);
+      const fMesh = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.045, 0.13), skinMat);
+      fMesh.position.set(0, 0, -0.06);
+      fPivot.add(fMesh);
+      palm.add(fPivot);
+      fingers.push(fPivot);
+    }
+
+    // Pulgar
+    const thumbPivot = new THREE.Group();
+    thumbPivot.position.set(isRight ? -0.11 : 0.11, -0.02, -0.02);
+    const thumbMesh = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.045, 0.11), skinMat);
+    thumbMesh.position.set(0, 0, -0.05);
+    thumbPivot.add(thumbMesh);
+    palm.add(thumbPivot);
+
+    // Aura/indicador visual de contacto o agarre
+    const ringGeo = new THREE.RingGeometry(0.14, 0.19, 20);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x2ecc71, side: THREE.DoubleSide, transparent: true, opacity: 0.0
+    });
+    const indicator = new THREE.Mesh(ringGeo, ringMat);
+    indicator.position.y = -0.06;
+    group.add(indicator);
+
+    scene.add(group);
+    return { group, forearm, palm, fingers, thumbPivot, indicator, ringMat };
+  }
+
+  const armMeshes = {
+    left: createGorillaArm(false),
+    right: createGorillaArm(true)
+  };
+
+  // Partículas simples al golpear/impulsarse del suelo
+  const sparks = [];
+  const sparkGeo = new THREE.SphereGeometry(0.045, 6, 6);
+  const sparkMat = new THREE.MeshBasicMaterial({ color: 0xd9f99d });
+
+  function spawnImpactSparks(pos) {
+    for (let i = 0; i < 5; i++) {
+      const m = new THREE.Mesh(sparkGeo, sparkMat);
+      m.position.copy(pos);
+      scene.add(m);
+      sparks.push({
+        mesh: m,
+        vel: new THREE.Vector3((Math.random() - 0.5) * 3, Math.random() * 2.5 + 0.5, (Math.random() - 0.5) * 3),
+        life: 0.35
+      });
+    }
+  }
+
+  // =========================================================
+  // 4. FÍSICA DE CONTACTO E IMPULSO (ESTILO GORILLA TAG)
+  // =========================================================
+  const tmpLocal = new THREE.Vector3();
+  const tmpClosest = new THREE.Vector3();
+  const tmpWorldClosest = new THREE.Vector3();
+  const tmpNormal = new THREE.Vector3();
+
+  function resolveSphereColliders(point, radius, pushOutVec) {
+    let collided = false;
+    for (let i = 0; i < colliders.length; i++) {
+      const c = colliders[i];
+      tmpLocal.copy(point).applyMatrix4(c.invMatrix);
+      const he = c.halfExtents;
+
+      tmpClosest.set(
+        Math.max(-he.x, Math.min(he.x, tmpLocal.x)),
+        Math.max(-he.y, Math.min(he.y, tmpLocal.y)),
+        Math.max(-he.z, Math.min(he.z, tmpLocal.z))
+      );
+
+      const distSq = tmpLocal.distanceToSquared(tmpClosest);
+      if (distSq < radius * radius) {
+        collided = true;
+        tmpWorldClosest.copy(tmpClosest).applyMatrix4(c.mesh.matrixWorld);
+        tmpNormal.subVectors(point, tmpWorldClosest);
+        const dist = tmpNormal.length();
+        if (dist > 0.0001) {
+          tmpNormal.divideScalar(dist);
+          const penetration = radius - dist;
+          point.addScaledVector(tmpNormal, penetration);
+          if (pushOutVec) pushOutVec.copy(tmpNormal);
+        } else {
+          point.y += radius;
+          if (pushOutVec) pushOutVec.set(0, 1, 0);
+        }
+      }
+    }
+    return collided;
+  }
+
+  function stepPhysics(dt) {
+    // Actualizar orientación de cámara
+    if (state.gyroActive && state.gyroBaseAlpha !== null) {
+      const dAlpha = ((state.gyroRaw.alpha - state.gyroBaseAlpha + 540) % 360) - 180;
+      const dBeta = state.gyroRaw.beta - state.gyroBaseBeta;
+      state.yaw = THREE.MathUtils.degToRad(dAlpha) * cfg.gyroSensitivity;
+      state.pitch = THREE.MathUtils.clamp(
+        THREE.MathUtils.degToRad(dBeta) * 0.75 * cfg.gyroSensitivity - 0.08,
+        -1.25, 1.15
+      );
+    }
+
+    const camEuler = new THREE.Euler(state.pitch, state.yaw, 0, 'YXZ');
+    camera.quaternion.setFromEuler(camEuler);
+
+    // Rotación horizontal del torso (solo yaw, para que los brazos se orienten hacia donde mirás)
+    const bodyQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), state.yaw);
+
+    // Integrar gravedad en el torso del gorila (sin piernas)
+    state.vel.y += cfg.gravity * dt;
+    state.pos.addScaledVector(state.vel, dt);
+
+    // Colisión del torso con el entorno (para no atravesar paredes o suelo)
+    const torsoNormal = new THREE.Vector3();
+    const torsoHit = resolveSphereColliders(state.pos, cfg.torsoRadius, torsoNormal);
+    if (torsoHit) {
+      const vn = state.vel.dot(torsoNormal);
+      if (vn < 0) state.vel.addScaledVector(torsoNormal, -vn);
+      state.vel.multiplyScalar(cfg.groundFriction);
+    } else {
+      state.vel.multiplyScalar(cfg.airDrag);
+    }
+
+    // Actualizar cada brazo y calcular empuje / agarre 1:1
+    ['left', 'right'].forEach((side) => {
+      const h = state.hands[side];
+      const visual = armMeshes[side];
+
+      // Suavizado anti-temblor de la posición 1:1
+      h.smoothLocal.lerp(h.targetLocal, 0.35);
+
+      // Limitar alcance máximo del brazo
+      if (h.smoothLocal.length() > cfg.armMaxReach) {
+        h.smoothLocal.normalize().multiplyScalar(cfg.armMaxReach);
+      }
+
+      // Posición deseada de la mano en el mundo
+      const desiredWorld = h.smoothLocal.clone().applyQuaternion(bodyQuat).add(state.pos);
+      const handDelta = desiredWorld.clone().sub(h.prevWorldPos);
+
+      // Verificar si la mano toca alguna superficie
+      const contactNormal = new THREE.Vector3();
+      const resolvedPos = desiredWorld.clone();
+      const isTouching = resolveSphereColliders(resolvedPos, cfg.handRadius, contactNormal);
+
+      // Lógica de AGARRE (puño cerrado al tocar una superficie)
+      if (h.fist && (isTouching || h.grabbing)) {
+        if (!h.grabbing && isTouching) {
+          h.grabbing = true;
+          h.grabPoint.copy(resolvedPos);
+          spawnImpactSparks(resolvedPos);
+        }
+        if (h.grabbing) {
+          // Mantener mano anclada al punto de agarre y jalar el torso según movimiento del brazo
+          const pullVector = h.grabPoint.clone().sub(desiredWorld);
+          state.pos.addScaledVector(pullVector, 0.35);
+          state.vel.copy(pullVector).multiplyScalar(0.35 / Math.max(dt, 0.008));
+          h.worldPos.copy(h.grabPoint);
+        }
+      } else {
+        h.grabbing = false;
+
+        if (isTouching) {
+          if (!h.touching) spawnImpactSparks(resolvedPos);
+          h.touching = true;
+          h.worldPos.copy(resolvedPos);
+
+          // EMPUJE FÍSICO: si movés la mano hacia abajo/atrás contra la superficie, impulsa al gorila
+          const handVel = handDelta.divideScalar(Math.max(dt, 0.008));
+          const pushIntoSurface = -handVel.dot(contactNormal);
+
+          if (pushIntoSurface > 0.25) {
+            // Fuerza reactiva opuesta al movimiento de la mano
+            const impulse = handVel.clone().multiplyScalar(-0.42 * cfg.pushMultiplier);
+            // Reforzar componente de elevación si se golpea hacia abajo
+            if (impulse.y > 0) impulse.y *= 1.25;
+
+            state.vel.lerp(impulse, 0.55);
+            // Limitar velocidad máxima para evitar salir disparado fuera del mapa
+            if (state.vel.length() > 16.5) state.vel.normalize().multiplyScalar(16.5);
+          }
+        } else {
+          h.touching = false;
+          h.worldPos.copy(desiredWorld);
+        }
+      }
+
+      h.prevWorldPos.copy(h.worldPos);
+
+      // Actualizar malla 3D del brazo y dedos
+      visual.group.position.copy(h.worldPos);
+      // Orientar el brazo desde el hombro hacia la mano
+      const shoulderOffset = new THREE.Vector3(side === 'left' ? -0.34 : 0.34, -0.18, 0.05)
+        .applyQuaternion(bodyQuat)
+        .add(state.pos);
+      visual.group.lookAt(shoulderOffset);
+      visual.group.rotateY(Math.PI);
+
+      // Animación de dedos (abierto vs puño)
+      const curl = h.fist ? 1.35 : 0.18;
+      visual.fingers.forEach((f) => { f.rotation.x = curl; });
+      visual.thumbPivot.rotation.z = h.fist ? (side === 'right' ? 0.9 : -0.9) : 0;
+
+      // Indicador visual en la mano
+      if (h.grabbing) {
+        visual.ringMat.color.setHex(0xf59e0b);
+        visual.ringMat.opacity = 0.85;
+      } else if (h.touching) {
+        visual.ringMat.color.setHex(0x2ecc71);
+        visual.ringMat.opacity = 0.75;
+      } else {
+        visual.ringMat.opacity = 0.0;
+      }
+    });
+
+    // Posicionar cámara en la cabeza del gorila
+    camera.position.copy(state.pos).add(new THREE.Vector3(0, 0.28, 0));
+
+    // Seguridad por si cae fuera del mapa
+    if (state.pos.y < -10) resetPlayerPosition();
+  }
+
+  function resetPlayerPosition() {
+    state.pos.set(0, 1.4, 6);
+    state.vel.set(0, 0, 0);
+    state.hands.left.grabbing = false;
+    state.hands.right.grabbing = false;
+  }
+
+  // =========================================================
+  // 5. HAND TRACKING 1:1 EN TIEMPO REAL (MEDIAPIPE HANDS)
+  // =========================================================
+  const videoEl = document.getElementById('input-video');
+  const camCanvas = document.getElementById('cam-canvas');
+  const camCtx = camCanvas.getContext('2d');
+
+  function isHandClosed(landmarks) {
+    // Compara distancia de puntas de dedos (8, 12, 16, 20) a la muñeca (0) vs nudillos (5, 9, 13, 17)
+    const wrist = landmarks[0];
+    const tips = [8, 12, 16, 20];
+    const mcps = [5, 9, 13, 17];
+    let folded = 0;
+    for (let i = 0; i < 4; i++) {
+      const dTip = Math.hypot(landmarks[tips[i]].x - wrist.x, landmarks[tips[i]].y - wrist.y);
+      const dMcp = Math.hypot(landmarks[mcps[i]].x - wrist.x, landmarks[mcps[i]].y - wrist.y);
+      if (dTip < dMcp * 1.18) folded++;
+    }
+    return folded >= 3;
+  }
+
+  async function initHandTracking() {
+    const dotCam = document.getElementById('dot-cam');
+    const txtCam = document.getElementById('txt-cam');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false
+      });
+      videoEl.srcObject = stream;
+      await videoEl.play();
+
+      const hands = new Hands({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+      });
+
+      hands.setOptions({
+        maxNumHands: 2,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.6,
+        minTrackingConfidence: 0.55
+      });
+
+      hands.onResults((results) => {
+        camCtx.clearRect(0, 0, camCanvas.width, camCanvas.height);
+        camCtx.drawImage(results.image, 0, 0, camCanvas.width, camCanvas.height);
+
+        state.hands.left.detected = false;
+        state.hands.right.detected = false;
+
+        if (results.multiHandLandmarks && results.multiHandedness) {
+          for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+            const lm = results.multiHandLandmarks[i];
+            // En cámara frontal (espejo), invertimos etiqueta Left/Right para que coincida 1:1 con el jugador
+            const rawLabel = results.multiHandedness[i].label;
+            const side = rawLabel === 'Left' ? 'right' : 'left';
+
+            drawConnectors(camCtx, lm, HAND_CONNECTIONS, { color: '#4ade80', lineWidth: 2 });
+            drawLandmarks(camCtx, lm, { color: '#facc15', lineWidth: 1, radius: 2 });
+
+            // Centro de la palma (promedio muñeca 0 y nudillo medio 9)
+            const palmX = (lm[0].x + lm[9].x) * 0.5;
+            const palmY = (lm[0].y + lm[9].y) * 0.5;
+
+            // Tamaño aparente de la mano para estimar profundidad Z (más grande = brazo estirado hacia adelante)
+            const handSize = Math.hypot(lm[0].x - lm[9].x, lm[0].y - lm[9].y);
+
+            // Mapeo 1:1 al espacio 3D frente al gorila (espejado en X porque la cámara frontal es espejo)
+            const worldX = (0.5 - palmX) * 2.1 * cfg.armScaleXY;
+            const worldY = (0.52 - palmY) * 1.65 * cfg.armScaleXY - 0.15;
+            const worldZ = -THREE.MathUtils.clamp((handSize - 0.08) * 4.2 * cfg.armScaleZ + 0.35, 0.32, 1.35);
+
+            const handObj = state.hands[side];
+            handObj.detected = true;
+            handObj.targetLocal.set(worldX, worldY, worldZ);
+            handObj.fist = isHandClosed(lm);
+          }
+        }
+
+        const activeCount = (state.hands.left.detected ? 1 : 0) + (state.hands.right.detected ? 1 : 0);
+        dotCam.classList.add('ok');
+        txtCam.textContent = activeCount > 0 ? `${activeCount} mano(s) 1:1` : 'Mostrá tus manos';
+      });
+
+      const processVideo = async () => {
+        if (videoEl.readyState >= 2) {
+          await hands.send({ image: videoEl });
+        }
+        requestAnimationFrame(processVideo);
+      };
+      requestAnimationFrame(processVideo);
+    } catch (err) {
+      console.warn('No se pudo iniciar la cámara:', err);
+      txtCam.textContent = 'Sin cámara (usá táctil)';
+      enableTouchFallback(true);
+    }
+  }
+
+  // =========================================================
+  // 6. GIROSCOPIO (DEVICE ORIENTATION)
+  // =========================================================
+  async function initGyroscope() {
+    const dotGyro = document.getElementById('dot-gyro');
+    const txtGyro = document.getElementById('txt-gyro');
+
+    const attachListener = () => {
+      window.addEventListener('deviceorientation', (e) => {
+        if (e.alpha === null || e.beta === null) return;
+        state.gyroRaw.alpha = e.alpha;
+        state.gyroRaw.beta = e.beta;
+        state.gyroRaw.gamma = e.gamma || 0;
+
+        if (!state.gyroActive) {
+          state.gyroActive = true;
+          state.gyroBaseAlpha = e.alpha;
+          state.gyroBaseBeta = e.beta;
+          dotGyro.classList.add('ok');
+          txtGyro.textContent = 'Activo';
+        }
+      });
+    };
+
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      try {
+        const res = await DeviceOrientationEvent.requestPermission();
+        if (res === 'granted') attachListener();
+        else txtGyro.textContent = 'Permiso denegado';
+      } catch (e) {
+        txtGyro.textContent = 'No disponible';
+      }
+    } else if ('DeviceOrientationEvent' in window) {
+      attachListener();
+      setTimeout(() => {
+        if (!state.gyroActive) txtGyro.textContent = 'Sin sensor (usá arrastre)';
+      }, 1200);
+    } else {
+      txtGyro.textContent = 'No soportado';
+    }
+  }
+
+  function recalibrateCenter() {
+    if (state.gyroActive) {
+      state.gyroBaseAlpha = state.gyroRaw.alpha;
+      state.gyroBaseBeta = state.gyroRaw.beta;
+    } else {
+      state.yaw = 0;
+      state.pitch = -0.08;
+    }
+  }
+
+  // =========================================================
+  // 7. CONTROLES TÁCTILES / MOUSE DE RESPALDO
+  // =========================================================
+  function enableTouchFallback(forceOn) {
+    state.touchFallback = forceOn !== undefined ? forceOn : !state.touchFallback;
+    document.getElementById('touch-controls').style.display = state.touchFallback ? 'block' : 'none';
+    document.getElementById('btn-toggle-touch').textContent = `🕹️ Táctil: ${state.touchFallback ? 'ON' : 'OFF'}`;
+  }
+
+  function setupJoystick(zoneId, knobId, side) {
+    const zone = document.getElementById(zoneId);
+    const knob = document.getElementById(knobId);
+    let activeId = null;
+
+    const updateJoy = (clientX, clientY) => {
+      const rect = zone.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      const maxR = rect.width * 0.42;
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxR) {
+        dx = (dx / dist) * maxR;
+        dy = (dy / dist) * maxR;
+      }
+      knob.style.transform = `translate(${dx}px, ${dy}px)`;
+
+      const nx = dx / maxR;
+      const ny = dy / maxR;
+      const baseSideX = side === 'left' ? -0.45 : 0.45;
+      state.hands[side].targetLocal.set(
+        baseSideX + nx * 0.65,
+        -0.38 - ny * 0.65,
+        -0.75 + ny * 0.25
+      );
+    };
+
+    const resetJoy = () => {
+      activeId = null;
+      knob.style.transform = 'translate(0px, 0px)';
+      state.hands[side].targetLocal.set(side === 'left' ? -0.45 : 0.45, -0.35, -0.75);
+    };
+
+    zone.addEventListener('pointerdown', (e) => {
+      activeId = e.pointerId;
+      zone.setPointerCapture(e.pointerId);
+      updateJoy(e.clientX, e.clientY);
+    });
+    zone.addEventListener('pointermove', (e) => {
+      if (e.pointerId === activeId) updateJoy(e.clientX, e.clientY);
+    });
+    zone.addEventListener('pointerup', (e) => { if (e.pointerId === activeId) resetJoy(); });
+    zone.addEventListener('pointercancel', resetJoy);
+  }
+
+  setupJoystick('joy-left', 'knob-left', 'left');
+  setupJoystick('joy-right', 'knob-right', 'right');
+
+  ['left', 'right'].forEach((side) => {
+    const btn = document.getElementById(`grab-${side}`);
+    btn.addEventListener('pointerdown', () => {
+      state.hands[side].fist = true;
+      btn.classList.add('active');
+    });
+    const release = () => {
+      state.hands[side].fist = false;
+      btn.classList.remove('active');
+    };
+    btn.addEventListener('pointerup', release);
+    btn.addEventListener('pointerleave', release);
+  });
+
+  // Arrastrar pantalla para mirar alrededor cuando no hay giroscopio
+  const lookPad = document.getElementById('look-pad');
+  let lookPointer = null;
+  let lastLookX = 0, lastLookY = 0;
+  lookPad.addEventListener('pointerdown', (e) => {
+    lookPointer = e.pointerId;
+    lastLookX = e.clientX;
+    lastLookY = e.clientY;
+  });
+  lookPad.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== lookPointer) return;
+    const dx = e.clientX - lastLookX;
+    const dy = e.clientY - lastLookY;
+    lastLookX = e.clientX;
+    lastLookY = e.clientY;
+    state.yaw -= dx * 0.0055 * cfg.gyroSensitivity;
+    state.pitch = THREE.MathUtils.clamp(state.pitch - dy * 0.0045 * cfg.gyroSensitivity, -1.25, 1.15);
+  });
+  lookPad.addEventListener('pointerup', () => { lookPointer = null; });
+
+  // =========================================================
+  // 8. EVENTOS DE UI Y BUCLE PRINCIPAL
+  // =========================================================
+  document.getElementById('btn-start-sensors').addEventListener('click', async () => {
+    document.getElementById('start-overlay').style.display = 'none';
+    state.started = true;
+    await initGyroscope();
+    await initHandTracking();
+  });
+
+  document.getElementById('btn-start-fallback').addEventListener('click', () => {
+    document.getElementById('start-overlay').style.display = 'none';
+    state.started = true;
+    enableTouchFallback(true);
+  });
+
+  document.getElementById('btn-recalibrate').addEventListener('click', recalibrateCenter);
+  document.getElementById('btn-reset-pos').addEventListener('click', resetPlayerPosition);
+  document.getElementById('btn-toggle-touch').addEventListener('click', () => enableTouchFallback());
+
+  const settingsPanel = document.getElementById('settings-panel');
+  document.getElementById('btn-toggle-settings').addEventListener('click', () => {
+    settingsPanel.style.display = settingsPanel.style.display === 'block' ? 'none' : 'block';
+  });
+
+  const bindSlider = (id, valId, key, suffix = 'x') => {
+    const el = document.getElementById(id);
+    const lbl = document.getElementById(valId);
+    el.addEventListener('input', () => {
+      cfg[key] = parseFloat(el.value);
+      lbl.textContent = cfg[key].toFixed(2).replace(/\.00$/, '.0') + suffix;
+    });
+  };
+  bindSlider('rng-arm', 'val-arm', 'armScaleXY');
+  bindSlider('rng-depth', 'val-depth', 'armScaleZ');
+  bindSlider('rng-push', 'val-push', 'pushMultiplier');
+  bindSlider('rng-gyro', 'val-gyro', 'gyroSensitivity');
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  let lastTime = performance.now();
+  function animate(now) {
+    requestAnimationFrame(animate);
+    const dt = Math.min((now - lastTime) / 1000, 0.05);
+    lastTime = now;
+
+    if (state.started) {
+      stepPhysics(dt);
+    }
+
+    // Actualizar chispas de impacto
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const s = sparks[i];
+      s.life -= dt;
+      s.mesh.position.addScaledVector(s.vel, dt);
+      s.vel.y -= 9.8 * dt;
+      if (s.life <= 0) {
+        scene.remove(s.mesh);
+        sparks.splice(i, 1);
+      }
+    }
+
+    renderer.render(scene, camera);
+  }
+  requestAnimationFrame(animate);
+})();
+</script>
+</body>
+</html>
